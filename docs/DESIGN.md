@@ -88,3 +88,32 @@ Where the specification left implementation details open, we made the simplest a
   - `kFound`: key present with `ValueType::kValue`; `*value` is populated.
   - `kDeleted`: key present with `ValueType::kDeletion` tombstone; caller must stop searching older SSTables and report `Status::NotFound`.
   - `kNotFound`: key absent from this MemTable; caller continues searching older layers.
+
+---
+
+## 5. Milestone 3 Design Decisions (POSIX Files, WAL & Basic DB)
+
+### 5.1 POSIX File Wrappers & `EINTR` Handling
+- All file descriptors are owned by RAII wrappers (`WritableFile`, `SequentialFile`, `RandomAccessFile`, `FileLock`).
+- `open`, `read`, `pread`, `write`, `fsync`, `truncate`, and `flock` loop on `EINTR`.
+- `WritableFile::Append` loops until all bytes are written, handling POSIX short writes.
+- `WritableFile::Close` does not retry on `EINTR` (on Linux, `close()` always releases the descriptor).
+- `DB::Open` acquires an exclusive non-blocking `flock(LOCK_EX | LOCK_NB)` on `LOCK`. If `create_if_missing == false` and the directory does not exist, `DB::Open` returns `Status::InvalidArgument`.
+
+### 5.2 WAL Record Format & Checksums
+- Record layout: `[crc32c u32][length u32][type u8][key_len varint32][key]([val_len varint32][value])`.
+- `length` is the byte length of the payload after `[length u32]`.
+- `crc32c` is unmasked `crc32c::Value` covering `[length u32][payload]`.
+- `WalWriter::Append` serializes the entire record into one contiguous buffer before calling `write()`, minimizing partial writes.
+- `WalWriter::Close` always calls `fsync()` before closing (even when `sync_writes = false`).
+- Any `write()` or `fsync()` failure sets `fatal_status_` on `DBImpl`, rejecting all subsequent writes on that DB handle.
+
+### 5.3 WAL Recovery & Torn-Tail Handling
+- On `DB::Open`, existing `NNNNNN.wal` files are replayed in ascending numerical order.
+- Only the last WAL file is passed `is_last_wal = true`.
+- A short header (`< 8` bytes), short payload, or bad-CRC record at the exact tail (`record_end == file_size`) of the last WAL is treated as a torn write: the file is truncated to the start of that record and recovery continues.
+- Any bad record in the middle of a WAL or in a non-last WAL returns `Status::Corruption`.
+
+### 5.4 Writer/Metadata Lock Separation
+- `write_mutex_` serializes writers (`Put`/`Delete`) and WAL disk I/O.
+- `mu_` protects in-memory metadata (`mem_`, `fatal_status_`) and is never held during disk I/O; readers grab `shared_ptr<MemTable>` under `mu_` and read lock-free.

@@ -71,6 +71,7 @@ add_library(minilsm_util STATIC
   src/util/crc32c.cc
   src/util/hash.cc
   src/util/arena.cc
+  src/util/posix_file.cc
 )
 target_link_libraries(minilsm_util PUBLIC minilsm_flags)
 target_include_directories(minilsm_util
@@ -79,11 +80,13 @@ target_include_directories(minilsm_util
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
 )
 
-# Milestone 2: minilsm_memtable library
-add_library(minilsm_memtable STATIC
+# Milestone 2 & 3: minilsm library
+add_library(minilsm STATIC
   src/memtable/memtable.cc
+  src/wal/wal.cc
+  src/db/db_impl.cc
 )
-target_link_libraries(minilsm_memtable PUBLIC minilsm_util minilsm_flags)
+target_link_libraries(minilsm PUBLIC minilsm_util minilsm_flags Threads::Threads)
 
 # Tests
 enable_testing()
@@ -91,7 +94,7 @@ enable_testing()
 function(minilsm_add_test TEST_NAME SOURCE_FILE)
   add_executable(${TEST_NAME} ${SOURCE_FILE})
   target_link_libraries(${TEST_NAME} PRIVATE
-    minilsm_memtable
+    minilsm
     minilsm_util
     minilsm_flags
     GTest::gtest_main
@@ -111,3 +114,6 @@ minilsm_add_test(hash_test tests/hash_test.cc)
 minilsm_add_test(arena_test tests/arena_test.cc)
 minilsm_add_test(skiplist_test tests/skiplist_test.cc)
 minilsm_add_test(memtable_test tests/memtable_test.cc)
+minilsm_add_test(wal_test tests/wal_test.cc)
+minilsm_add_test(db_test tests/db_test.cc)
+minilsm_add_test(crash_test tests/crash_test.cc)

@@ -215,3 +215,22 @@ Therefore, `Delete(key)` writes an explicit **tombstone** (`ValueType::kDeletion
 - `LookupResult::kFound`: Return value immediately.
 - `LookupResult::kDeleted`: Stop searching immediately and return `Status::NotFound` to the user.
 - `LookupResult::kNotFound`: Continue searching the immutable `MemTable`, L0, and L1.
+
+---
+
+## 5. Milestone 3: POSIX I/O, WAL & Crash-Safe Recovery Deep Dive
+
+### 5.1 Why Write-Ahead Logging (WAL)?
+Because `MemTable` lives in volatile RAM, a `SIGKILL` or power loss would lose all recent `Put`/`Delete` operations. Writing each mutation to an append-only WAL on disk before inserting into the `MemTable` ensures durability:
+- **Sequential I/O:** Appending to a WAL is purely sequential, avoiding random disk seeks.
+- **Durability Trade-off (`sync_writes`):**
+  - `sync_writes = true`: Calls `fsync()` after every record. Survives both process crashes (`SIGKILL`) and OS/power loss for every acknowledged write, at the cost of fsync latency (~0.1-2 ms per write).
+  - `sync_writes = false`: Relies on OS page cache and calls `fsync()` only when the WAL is closed or flushed. Survives process crashes (`SIGKILL`) because data is already in the kernel page cache, but recent writes may be lost on sudden power failure.
+
+### 5.2 Torn-Write Detection vs. Mid-File Corruption
+During a crash mid-`write()`, the tail of the last WAL may contain a partial record (short header, short payload, or zero-filled/corrupted tail bytes).
+- **Tail of last WAL:** Truncating to the start of the incomplete record cleanly discards the uncommitted write while preserving all prior committed records.
+- **Middle of WAL or earlier WAL:** A bad CRC or truncated record anywhere else indicates disk corruption, never a torn write, so `WalReader::Replay` strictly returns `Status::Corruption`.
+
+### 5.3 Two-Mutex Concurrency (`write_mutex_` + `mu_`)
+A single global mutex held across `wal_->Append()` (which may `fsync()`) would block concurrent `Get()` readers for milliseconds. By separating `write_mutex_` (serializing writers and WAL I/O) from `mu_` (nanosecond-scale metadata handoff of `shared_ptr<MemTable>`), readers never wait on disk I/O.
