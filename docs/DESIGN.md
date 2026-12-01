@@ -117,3 +117,18 @@ Where the specification left implementation details open, we made the simplest a
 ### 5.4 Writer/Metadata Lock Separation
 - `write_mutex_` serializes writers (`Put`/`Delete`) and WAL disk I/O.
 - `mu_` protects in-memory metadata (`mem_`, `fatal_status_`) and is never held during disk I/O; readers grab `shared_ptr<MemTable>` under `mu_` and read lock-free.
+
+---
+
+## 6. Milestone 4 Design Decisions (SSTable & Bloom Filter)
+
+### 6.1 SSTable Layout & Footer
+- Layout: `[data block + crc32c]... [bloom block + crc32c] [index block + crc32c] [footer 48 bytes]`.
+- Footer (48 bytes): `bloom_offset (u64)`, `bloom_size (u64)`, `index_offset (u64)`, `index_size (u64)`, `entry_count (u64)`, `magic (u64 = 0x4D494E494C534D31ULL)`.
+- `min_key` and `max_key` are stored at the start of the index block (length-prefixed varint32 + raw bytes), keeping the footer fixed at 48 bytes while supporting arbitrary-length binary keys.
+- Every block (data, bloom, index) is followed by a 4-byte unmasked `crc32c::Value` verified on every read.
+
+### 6.2 Bloom Filter
+- Uses `k = round(bits_per_key * 0.69)` clamped to `[1, 30]` (`k = 7` for 10 bits/key).
+- Double hashing via `Hash64(key)`: `h1 = lower 32 bits`, `h2 = (upper 32 bits) | 1`, probe `i` at `(h1 + i * h2) % nbits`.
+- Minimum filter size is 64 bits (8 bytes).

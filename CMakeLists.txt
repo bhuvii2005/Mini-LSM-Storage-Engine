@@ -80,13 +80,19 @@ target_include_directories(minilsm_util
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
 )
 
-# Milestone 2 & 3: minilsm library
+# Core minilsm library
 add_library(minilsm STATIC
   src/memtable/memtable.cc
   src/wal/wal.cc
+  src/sstable/bloom.cc
+  src/sstable/sstable.cc
   src/db/db_impl.cc
 )
 target_link_libraries(minilsm PUBLIC minilsm_util minilsm_flags Threads::Threads)
+
+# Tools
+add_executable(dump_sst tools/dump_sst.cc)
+target_link_libraries(dump_sst PRIVATE minilsm minilsm_util minilsm_flags)
 
 # Tests
 enable_testing()
@@ -115,5 +121,7 @@ minilsm_add_test(arena_test tests/arena_test.cc)
 minilsm_add_test(skiplist_test tests/skiplist_test.cc)
 minilsm_add_test(memtable_test tests/memtable_test.cc)
 minilsm_add_test(wal_test tests/wal_test.cc)
+minilsm_add_test(bloom_test tests/bloom_test.cc)
+minilsm_add_test(sstable_test tests/sstable_test.cc)
 minilsm_add_test(db_test tests/db_test.cc)
 minilsm_add_test(crash_test tests/crash_test.cc)

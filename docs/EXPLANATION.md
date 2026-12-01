@@ -234,3 +234,17 @@ During a crash mid-`write()`, the tail of the last WAL may contain a partial rec
 
 ### 5.3 Two-Mutex Concurrency (`write_mutex_` + `mu_`)
 A single global mutex held across `wal_->Append()` (which may `fsync()`) would block concurrent `Get()` readers for milliseconds. By separating `write_mutex_` (serializing writers and WAL I/O) from `mu_` (nanosecond-scale metadata handoff of `shared_ptr<MemTable>`), readers never wait on disk I/O.
+
+---
+
+## 6. Milestone 4: SSTable & Bloom Filter Deep Dive
+
+### 6.1 SSTable File Structure
+An SSTable (Sorted String Table) is an immutable, sorted on-disk key-value file:
+1. **Data Blocks (~4 KB):** Entries `[type u8][key_len varint][val_len varint][key][value]` are appended in sorted key order until the block reaches `block_size_bytes`, then flushed with a trailing `crc32c`.
+2. **Bloom Block:** A compact bit array + `k` (1 byte) built over all keys in the SSTable. Checked before any data block `pread()` to avoid unnecessary disk I/O on missing keys.
+3. **Index Block:** Stores `[min_key][max_key]` followed by `(last_key, offset, size)` for every data block. Kept in memory by `SSTableReader` so `Get()` and `Seek()` binary-search the index in RAM and issue at most one `pread()` for the target data block.
+4. **48-Byte Footer:** Fixed-size trailer at `file_size - 48` containing offsets/sizes for the bloom and index blocks, `entry_count`, and the 8-byte magic number.
+
+### 6.2 Why Double Hashing in the Bloom Filter?
+Computing $k = 7$ independent cryptographic or Murmur hashes per key would multiply CPU cost by $7\times$. Kirsch-Mitzenmacher double hashing computes a single 64-bit `Hash64(key)` and derives $k$ probes via $g_i(x) = (h_1 + i \cdot h_2) \bmod m$, achieving the same theoretical false-positive rate ($< 2\%$ at 10 bits/key) with a single hash evaluation.

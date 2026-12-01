@@ -1,0 +1,168 @@
+#include "src/sstable/sstable.h"
+
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <iomanip>
+#include <sstream>
+#include <string>
+
+#include "src/memtable/memtable.h"
+#include "src/util/posix_file.h"
+
+namespace minilsm {
+
+namespace {
+
+std::string TempSstPath(const std::string& name) {
+  return "/tmp/minilsm_sst_test_" + std::to_string(::getpid()) + "_" + name + ".sst";
+}
+
+std::string FormatKey(int i) {
+  std::ostringstream oss;
+  oss << "key_" << std::setw(6) << std::setfill('0') << i;
+  return oss.str();
+}
+
+}  // namespace
+
+TEST(SSTableTest, RoundTrip100kEntries) {
+  const std::string path = TempSstPath("100k");
+  (void)env::DeleteFile(path);
+
+  MemTable mem;
+  constexpr int kCount = 100000;
+  for (int i = 0; i < kCount; ++i) {
+    if (i % 10 == 0) {
+      mem.Delete(FormatKey(i));
+    } else {
+      mem.Put(FormatKey(i), "val_" + std::to_string(i));
+    }
+  }
+
+  Options opts;
+  uint64_t file_size = 0;
+  std::string min_key, max_key;
+  ASSERT_TRUE(WriteMemTableToSst(mem, path, opts, &file_size, &min_key, &max_key).ok());
+  EXPECT_GT(file_size, kSstFooterSize);
+  EXPECT_EQ(min_key, FormatKey(0));
+  EXPECT_EQ(max_key, FormatKey(kCount - 1));
+
+  std::shared_ptr<SSTableReader> reader;
+  ASSERT_TRUE(SSTableReader::Open(path, &reader).ok());
+  EXPECT_EQ(reader->EntryCount(), static_cast<uint64_t>(kCount));
+  EXPECT_EQ(reader->MinKey(), min_key);
+  EXPECT_EQ(reader->MaxKey(), max_key);
+
+  // Point lookups
+  for (int i = 0; i < kCount; i += 97) {
+    ValueType type = ValueType::kValue;
+    std::string val;
+    bool found = false;
+    ASSERT_TRUE(reader->Get(FormatKey(i), &type, &val, &found).ok());
+    ASSERT_TRUE(found);
+    if (i % 10 == 0) {
+      EXPECT_EQ(type, ValueType::kDeletion);
+    } else {
+      EXPECT_EQ(type, ValueType::kValue);
+      EXPECT_EQ(val, "val_" + std::to_string(i));
+    }
+  }
+
+  // Missing key
+  {
+    ValueType type = ValueType::kValue;
+    std::string val;
+    bool found = true;
+    ASSERT_TRUE(reader->Get("missing_key", &type, &val, &found).ok());
+    EXPECT_FALSE(found);
+  }
+
+  // Full iterator scan
+  SSTableReader::Iterator it(reader);
+  it.SeekToFirst();
+  for (int i = 0; i < kCount; ++i) {
+    ASSERT_TRUE(it.Valid()) << "at i=" << i;
+    EXPECT_EQ(it.key(), FormatKey(i));
+    if (i % 10 == 0) {
+      EXPECT_EQ(it.type(), ValueType::kDeletion);
+    } else {
+      EXPECT_EQ(it.type(), ValueType::kValue);
+      EXPECT_EQ(it.value(), "val_" + std::to_string(i));
+    }
+    it.Next();
+  }
+  EXPECT_FALSE(it.Valid());
+  EXPECT_TRUE(it.status().ok());
+
+  // Seek test
+  it.Seek(FormatKey(50000));
+  ASSERT_TRUE(it.Valid());
+  EXPECT_EQ(it.key(), FormatKey(50000));
+  it.Seek("zzz");
+  EXPECT_FALSE(it.Valid());
+
+  (void)env::DeleteFile(path);
+}
+
+TEST(SSTableTest, CorruptAndTruncatedFilesRejected) {
+  const std::string path = TempSstPath("corrupt");
+  (void)env::DeleteFile(path);
+
+  MemTable mem;
+  for (int i = 0; i < 100; ++i) {
+    mem.Put(FormatKey(i), "value_" + std::to_string(i));
+  }
+  Options opts;
+  uint64_t file_size = 0;
+  ASSERT_TRUE(WriteMemTableToSst(mem, path, opts, &file_size, nullptr, nullptr).ok());
+
+  std::string original;
+  {
+    std::unique_ptr<SequentialFile> sf;
+    ASSERT_TRUE(SequentialFile::Open(path, &sf).ok());
+    ASSERT_TRUE(sf->Read(file_size, &original).ok());
+  }
+
+  // 1. Truncated footer
+  {
+    ASSERT_TRUE(env::TruncateFile(path, 20).ok());
+    std::shared_ptr<SSTableReader> reader;
+    EXPECT_TRUE(SSTableReader::Open(path, &reader).IsCorruption());
+  }
+
+  // 2. Bad magic
+  {
+    std::string bad = original;
+    bad.back() ^= 0xFF;
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+    ASSERT_TRUE(wf->Append(bad).ok());
+    ASSERT_TRUE(wf->Close().ok());
+
+    std::shared_ptr<SSTableReader> reader;
+    EXPECT_TRUE(SSTableReader::Open(path, &reader).IsCorruption());
+  }
+
+  // 3. Corrupted data block byte
+  {
+    std::string bad = original;
+    bad[5] ^= 0xFF;
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+    ASSERT_TRUE(wf->Append(bad).ok());
+    ASSERT_TRUE(wf->Close().ok());
+
+    std::shared_ptr<SSTableReader> reader;
+    ASSERT_TRUE(SSTableReader::Open(path, &reader).ok());
+    ValueType type = ValueType::kValue;
+    std::string val;
+    bool found = false;
+    Status s = reader->Get(FormatKey(0), &type, &val, &found);
+    EXPECT_TRUE(s.IsCorruption()) << s.ToString();
+  }
+
+  (void)env::DeleteFile(path);
+}
+
+}  // namespace minilsm
