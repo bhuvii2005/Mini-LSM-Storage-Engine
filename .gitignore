@@ -1,0 +1,13 @@
+build/
+build-*/
+cmake-build-*/
+bin/
+.cache/
+compile_commands.json
+*.swp
+*~
+.DS_Store
+.vscode/
+.idea/
+/tmp/minilsm_*
+test_db_*

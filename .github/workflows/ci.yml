@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build_and_test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: "Standard (Release)"
+            sanitize: "none"
+            build_type: "Release"
+          - name: "Standard (Debug)"
+            sanitize: "none"
+            build_type: "Debug"
+          - name: "AddressSanitizer + UBSan"
+            sanitize: "address"
+            build_type: "Debug"
+          - name: "ThreadSanitizer"
+            sanitize: "thread"
+            build_type: "Debug"
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential clang-format
+
+      - name: Format Check
+        run: |
+          find src include tests -name "*.h" -o -name "*.cc" | xargs clang-format --dry-run --Werror
+
+      - name: Configure CMake
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DSANITIZE=${{ matrix.sanitize }}
+
+      - name: Build
+        run: |
+          cmake --build build -j$(nproc)
+
+      - name: Run Tests
+        run: |
+          ctest --test-dir build --output-on-failure
