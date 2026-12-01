@@ -57,6 +57,8 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+find_package(Threads REQUIRED)
+
 include_directories(
   ${PROJECT_SOURCE_DIR}
   ${PROJECT_SOURCE_DIR}/include
@@ -77,15 +79,23 @@ target_include_directories(minilsm_util
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
 )
 
+# Milestone 2: minilsm_memtable library
+add_library(minilsm_memtable STATIC
+  src/memtable/memtable.cc
+)
+target_link_libraries(minilsm_memtable PUBLIC minilsm_util minilsm_flags)
+
 # Tests
 enable_testing()
 
 function(minilsm_add_test TEST_NAME SOURCE_FILE)
   add_executable(${TEST_NAME} ${SOURCE_FILE})
   target_link_libraries(${TEST_NAME} PRIVATE
+    minilsm_memtable
     minilsm_util
     minilsm_flags
     GTest::gtest_main
+    Threads::Threads
   )
   target_include_directories(${TEST_NAME} PRIVATE
     ${PROJECT_SOURCE_DIR}/include
@@ -99,3 +109,5 @@ minilsm_add_test(coding_test tests/coding_test.cc)
 minilsm_add_test(crc32c_test tests/crc32c_test.cc)
 minilsm_add_test(hash_test tests/hash_test.cc)
 minilsm_add_test(arena_test tests/arena_test.cc)
+minilsm_add_test(skiplist_test tests/skiplist_test.cc)
+minilsm_add_test(memtable_test tests/memtable_test.cc)

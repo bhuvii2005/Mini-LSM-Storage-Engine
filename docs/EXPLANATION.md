@@ -186,3 +186,32 @@ If a single record exceeds `kBlockSize / 4` (1024 bytes):
 1. Hard byte caps: Varint32 is strictly limited to 5 bytes, and Varint64 to 10 bytes.
 2. Overflow bit masking: In the final byte of a Varint32, only 4 bits are valid ($28 + 4 = 32$). Any set bit in `0x70` is rejected.
 3. Non-minimal checks: Trailing zero bytes in multi-byte varints represent non-canonical encodings and are rejected to prevent bypass bugs."
+
+---
+
+## 4. Milestone 2: SkipList & MemTable Deep Dive
+
+### 4.1 Why a SkipList Instead of `std::map` (Red-Black Tree) or Hash Table?
+- **Vs. Hash Table (`std::unordered_map`):** LSM-trees must support ordered range queries (`NewIterator`, `Seek`) and must flush entries to SSTables in sorted key order. A hash table destroys key ordering and would require sorting millions of entries before every flush.
+- **Vs. Red-Black / AVL Tree (`std::map`):**
+  1. **Memory Locality & Allocation:** `std::map` allocates every node individually on the heap (`new`), scattering nodes across memory and paying malloc header overhead. `SkipList` allocates nodes sequentially inside the `Arena`, improving cache locality and eliminating per-node `free` cost.
+  2. **Lock-Free Concurrent Reads:** Balanced BSTs perform tree rotations during insertions, mutating multiple parent/child pointers simultaneously. Supporting concurrent lock-free reads during rotations is notoriously complex. A skip list only updates forward pointers monotonically from bottom to top, enabling single-writer + multi-reader concurrency using simple `acquire`/`release` atomics.
+
+### 4.2 Avoiding Undefined Behavior in `SkipList::Node`
+Classic C implementations (including LevelDB's original `Node`) place `std::atomic<Node*> next_[1]` at the end of `Node` and index `next_[1..11]`. Under C++17 UBSan (`-fsanitize=undefined`), indexing past array bound `1` triggers a runtime bounds-check error.
+
+In `minilsm`, we allocate `sizeof(Node) + height * sizeof(std::atomic<Node*>) + key.size()` bytes in a single aligned `Arena::AllocateAligned` call, explicitly construct each `std::atomic<Node*>` via placement `new`, and point `Node::next` to that array. This guarantees strict C++17 object lifetime compliance and zero UBSan violations.
+
+### 4.3 Atomic Value Overwrites ("One Node Per Key")
+Because `minilsm` has no sequence numbers or MVCC, overwriting an existing key updates that node rather than inserting a duplicate node. However, readers may hold a `shared_ptr<MemTable>` and traverse the active `MemTable` without holding the DB mutex:
+- If the writer mutated an in-place `std::string` value, a concurrent reader could observe torn memory (a classic data race).
+- Instead, `Node` holds `std::atomic<const ValueEntry*> entry`. On overwrite, the writer allocates and populates a fresh immutable `ValueEntry` in the `Arena` and atomically publishes its pointer with `std::memory_order_release`.
+- Readers load `entry` with `std::memory_order_acquire`. Once an iterator lands on a node, it caches `entry_` so `type()` and `value()` remain consistent even if a concurrent overwrite happens mid-read.
+
+### 4.4 Why `MemTable::Get` Needs Three States (`kFound`, `kDeleted`, `kNotFound`)
+Deleting a key in an LSM-tree cannot simply erase the node from the active `MemTable`—an older version of that key may still exist in the immutable `MemTable`, an L0 SSTable, or an L1 SSTable. If `MemTable::Get` only returned `bool` (found/not-found), a delete would cause the read path to fall through to older SSTables and return stale data!
+
+Therefore, `Delete(key)` writes an explicit **tombstone** (`ValueType::kDeletion`) into the active `MemTable`:
+- `LookupResult::kFound`: Return value immediately.
+- `LookupResult::kDeleted`: Stop searching immediately and return `Status::NotFound` to the user.
+- `LookupResult::kNotFound`: Continue searching the immutable `MemTable`, L0, and L1.

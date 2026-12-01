@@ -78,7 +78,7 @@ char* Arena::AllocateNewBlock(size_t block_bytes, size_t alignment) {
 
   auto block = std::make_unique<char[]>(alloc_size);
   char* ptr = block.get();
-  memory_usage_ += alloc_size;
+  memory_usage_.fetch_add(alloc_size, std::memory_order_relaxed);
   blocks_.push_back(std::move(block));
 
   const uintptr_t mod = reinterpret_cast<uintptr_t>(ptr) & (alignment - 1);

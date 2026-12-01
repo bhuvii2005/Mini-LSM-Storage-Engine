@@ -62,3 +62,29 @@ Where the specification left implementation details open, we made the simplest a
 - **Alignment:** `AllocateAligned(bytes, alignment)` pads `alloc_ptr_` to satisfy arbitrary power-of-2 alignments (e.g., 8-byte or 16-byte pointers).
 - **Zero-byte Allocations:** Handled safely by returning a pointer to a static 16-byte aligned dummy buffer without allocating memory or bumping pointers.
 - **Memory Safety:** RAII ownership of all blocks via `std::vector<std::unique_ptr<char[]>>`. Destructor reclaims all allocated memory deterministically with 0 leaks under AddressSanitizer.
+
+---
+
+## 4. Milestone 2 Design Decisions (SkipList & MemTable)
+
+### 4.1 Bytewise Key Comparator (`CompareKeys`)
+- Keys and values are arbitrary binary byte sequences (`std::string_view`), never C strings.
+- `CompareKeys` uses `std::memcmp` over `min(a.size(), b.size())` and breaks ties by length.
+- Guarded with `if (min_len > 0)` before calling `std::memcmp` so empty `string_view` instances with `data() == nullptr` never trigger UBSan `nonnull-attribute` errors.
+
+### 4.2 SkipList Parameters & Layout
+- **Constants:** `kMaxHeight = 12`, `kBranching = 4` (probability $1/4$ per height promotion, supporting $> 4^{11} \approx 4.19\text{M}$ entries efficiently).
+- **PRNG:** Deterministic 64-bit xorshift64* PRNG (`0xdeadbeefcafebabeULL`) rather than `std::rand()`, ensuring reproducible skip list structures across runs without global state.
+- **Zero-UB Node Allocation:** Instead of the C-style `next_[1]` flexible-array idiom (which triggers `-fsanitize=bounds` in UBSan), `Node` holds a `std::atomic<Node*>* next` pointer to an adjacent `Arena`-allocated array whose elements are initialized via placement `new`.
+
+### 4.3 One-Node-Per-Key Overwrites & Lock-Free Reads
+- Each key occupies a single `Node` in the skip list.
+- Overwriting an existing key (whether `Put` or `Delete` tombstone) allocates an immutable `ValueEntry{ValueType, size, data}` in the `Arena` and swaps `node->entry` via `std::atomic::store(..., std::memory_order_release)`.
+- Structural links (`next[level]`) are initialized before publication, linked bottom-up (`level 0` to `height - 1`) with `memory_order_release`, and `max_height_` is raised last.
+- Concurrent readers read `GetMaxHeight()`, `Next(level)`, and `node->entry` with `memory_order_acquire`, providing lock-free single-writer, multi-reader concurrency without data races.
+
+### 4.4 MemTable Three-State Lookup
+- `MemTable::Get` returns `LookupResult::{kFound, kDeleted, kNotFound}`:
+  - `kFound`: key present with `ValueType::kValue`; `*value` is populated.
+  - `kDeleted`: key present with `ValueType::kDeletion` tombstone; caller must stop searching older SSTables and report `Status::NotFound`.
+  - `kNotFound`: key absent from this MemTable; caller continues searching older layers.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +29,8 @@ class Arena {
   char* AllocateAligned(size_t bytes, size_t alignment = alignof(std::max_align_t));
 
   // Returns approximate memory usage in bytes (allocated blocks).
-  size_t ApproximateMemoryUsage() const { return memory_usage_; }
+  // Thread-safe to read concurrently with a single writer.
+  size_t ApproximateMemoryUsage() const { return memory_usage_.load(std::memory_order_relaxed); }
 
  private:
   char* AllocateFallback(size_t bytes, size_t alignment);
@@ -42,7 +44,7 @@ class Arena {
   std::vector<std::unique_ptr<char[]>> blocks_;
 
   // Total allocated memory across all blocks
-  size_t memory_usage_ = 0;
+  std::atomic<size_t> memory_usage_{0};
 
   static constexpr size_t kBlockSize = 4096;
 };
