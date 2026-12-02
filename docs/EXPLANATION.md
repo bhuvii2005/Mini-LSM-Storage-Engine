@@ -248,3 +248,21 @@ An SSTable (Sorted String Table) is an immutable, sorted on-disk key-value file:
 
 ### 6.2 Why Double Hashing in the Bloom Filter?
 Computing $k = 7$ independent cryptographic or Murmur hashes per key would multiply CPU cost by $7\times$. Kirsch-Mitzenmacher double hashing computes a single 64-bit `Hash64(key)` and derives $k$ probes via $g_i(x) = (h_1 + i \cdot h_2) \bmod m$, achieving the same theoretical false-positive rate ($< 2\%$ at 10 bits/key) with a single hash evaluation.
+
+---
+
+## 7. Milestone 5: Version, MANIFEST & Crash-Safe Recovery Deep Dive
+
+### 7.1 Why Immutable `Version` + `shared_ptr`?
+When a flush or compaction finishes, it produces a new `Version` without mutating the old `Version` in place. Any concurrent `Get()` or `Iterator` that grabbed `shared_ptr<const Version>` before the swap continues reading the old `SSTableReader`s safely without locks. Files are only unlinked once no `Version` references them.
+
+### 7.2 Atomic MANIFEST Updates
+Updating `MANIFEST` in place risks a torn write leaving an unrecoverable database. Writing `MANIFEST.tmp`, calling `fsync()`, atomically `rename()`-ing over `MANIFEST`, and `fsync()`-ing the directory guarantees that `MANIFEST` is always either the complete old state or the complete new state.
+
+### 7.3 Flush Crash-Safety Ordering
+`FlushMemTable` strictly orders disk operations as:
+1. Write and `fsync()` the new L0 SSTable.
+2. Atomically update `MANIFEST` to include the new L0 SSTable and advance `current_wal_number`.
+3. Only **after** `MANIFEST` is durable, delete the old WAL.
+
+If a crash occurs before step 2, recovery deletes the unreferenced orphan `.sst` and replays the intact WAL. If a crash occurs after step 2, the new SSTable is in `MANIFEST` and the old WAL is skipped (`wal_num < current_wal_number`).

@@ -132,3 +132,19 @@ Where the specification left implementation details open, we made the simplest a
 - Uses `k = round(bits_per_key * 0.69)` clamped to `[1, 30]` (`k = 7` for 10 bits/key).
 - Double hashing via `Hash64(key)`: `h1 = lower 32 bits`, `h2 = (upper 32 bits) | 1`, probe `i` at `(h1 + i * h2) % nbits`.
 - Minimum filter size is 64 bits (8 bytes).
+
+---
+
+## 7. Milestone 5 Design Decisions (Version, MANIFEST & Recovery)
+
+### 7.1 Version & File Ordering
+- `Version` is an immutable snapshot of `l0_files` and `l1_files`.
+- `l0_files` are sorted newest-to-oldest (descending `file_number`); `l1_files` are sorted ascending by `min_key`.
+- Readers acquire `shared_ptr<const Version>` + `shared_ptr<MemTable>` (`mem_`, `imm_`) under `mu_`, then release `mu_` before any `pread()` I/O.
+
+### 7.2 MANIFEST Format & Atomic Update
+- Binary layout: `[magic u64][next_file_number u64][current_wal_number u64][num_files u32]` + per-file `[level u8][file_number u64][file_size u64][min_key_len varint32][min_key][max_key_len varint32][max_key]` + trailing `[crc32c u32]`.
+- Atomic update protocol: write `MANIFEST.tmp` -> `fsync` -> `close` -> `rename("MANIFEST.tmp", "MANIFEST")` -> `fsync(db_dir)`.
+
+### 7.3 Recovery Steps (1–7)
+- On `DB::Open`: `flock(LOCK)` -> delete stale `MANIFEST.tmp` -> read `MANIFEST` (or initialize fresh DB if missing and `create_if_missing=true`) -> open & verify all referenced SSTables -> delete orphan `.sst` files -> replay WALs `>= current_wal_number` -> flush non-empty replayed `MemTable` to L0 and update `MANIFEST` -> open fresh WAL.

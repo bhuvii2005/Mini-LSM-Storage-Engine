@@ -86,6 +86,8 @@ add_library(minilsm STATIC
   src/wal/wal.cc
   src/sstable/bloom.cc
   src/sstable/sstable.cc
+  src/db/version.cc
+  src/db/manifest.cc
   src/db/db_impl.cc
 )
 target_link_libraries(minilsm PUBLIC minilsm_util minilsm_flags Threads::Threads)
@@ -123,5 +125,6 @@ minilsm_add_test(memtable_test tests/memtable_test.cc)
 minilsm_add_test(wal_test tests/wal_test.cc)
 minilsm_add_test(bloom_test tests/bloom_test.cc)
 minilsm_add_test(sstable_test tests/sstable_test.cc)
+minilsm_add_test(manifest_test tests/manifest_test.cc)
 minilsm_add_test(db_test tests/db_test.cc)
 minilsm_add_test(crash_test tests/crash_test.cc)
