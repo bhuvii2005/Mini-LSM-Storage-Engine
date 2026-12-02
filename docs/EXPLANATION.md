@@ -125,7 +125,7 @@ inline uint32_t Mask(uint32_t crc) {
   return ((crc >> 15) | (crc << 17)) + kMaskDelta;
 }
 ```
-Before persisting to WAL or SSTable footers, CRCs are masked. Upon reading from disk, they are unmasked.
+`Mask`/`Unmask` helpers are implemented in `crc32c.h`, while on-disk WAL, SSTable, and MANIFEST records store unmasked `crc32c::Value` directly as specified.
 
 ---
 

@@ -206,7 +206,7 @@ Status DBImpl::Recover() {
     version_ = std::make_shared<Version>(std::move(new_l0), version_->L1Files());
 
     current_wal_number_ = next_file_number_++;
-    s = PersistManifestLocked(current_wal_number_, version_);
+    s = PersistManifest(current_wal_number_, version_);
     if (!s.ok()) {
       return s;
     }
@@ -216,7 +216,7 @@ Status DBImpl::Recover() {
     }
   } else if (!wal_numbers.empty()) {
     current_wal_number_ = next_file_number_++;
-    s = PersistManifestLocked(current_wal_number_, version_);
+    s = PersistManifest(current_wal_number_, version_);
     if (!s.ok()) {
       return s;
     }
@@ -238,10 +238,13 @@ Status DBImpl::Recover() {
   return Status::OK();
 }
 
-Status DBImpl::PersistManifestLocked(uint64_t current_wal_num,
-                                     const std::shared_ptr<const Version>& ver) {
+Status DBImpl::PersistManifest(uint64_t current_wal_num,
+                               const std::shared_ptr<const Version>& ver) {
   ManifestState state;
-  state.next_file_number = next_file_number_;
+  {
+    std::lock_guard<std::mutex> meta_lock(mu_);
+    state.next_file_number = next_file_number_;
+  }
   state.current_wal_number = current_wal_num;
   for (const auto& f : ver->L0Files()) {
     state.files.push_back(f);
@@ -287,7 +290,7 @@ Status DBImpl::FlushMemTable(const std::shared_ptr<MemTable>& mem, uint64_t old_
     wal_num_for_manifest = current_wal_number_;
   }
 
-  s = PersistManifestLocked(wal_num_for_manifest, new_ver);
+  s = PersistManifest(wal_num_for_manifest, new_ver);
   if (!s.ok()) {
     return s;
   }

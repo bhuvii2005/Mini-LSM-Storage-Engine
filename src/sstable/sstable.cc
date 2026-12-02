@@ -9,6 +9,12 @@
 
 namespace minilsm {
 
+namespace {
+inline bool CheckBlockBounds(uint64_t off, uint64_t size, uint64_t limit) {
+  return off <= limit && size <= limit - off && 4 <= limit - off - size;
+}
+}  // namespace
+
 // ---------------- SSTableBuilder ----------------
 
 SSTableBuilder::SSTableBuilder(std::unique_ptr<WritableFile> file, const Options& options)
@@ -150,7 +156,7 @@ SSTableReader::SSTableReader(std::unique_ptr<RandomAccessFile> file, BloomFilter
       entry_count_(entry_count) {}
 
 Status SSTableReader::ReadAndVerifyBlock(const BlockHandle& handle, std::string* payload) const {
-  if (handle.offset > file_->FileSize() || handle.size + 4 > file_->FileSize() - handle.offset) {
+  if (!CheckBlockBounds(handle.offset, handle.size, file_->FileSize())) {
     return Status::Corruption("SSTable block handle out of file bounds");
   }
 
@@ -231,8 +237,8 @@ Status SSTableReader::Open(const std::string& path, std::shared_ptr<SSTableReade
   }
 
   const uint64_t data_limit = file_size - kSstFooterSize;
-  if (bloom_offset > data_limit || bloom_size + 4 > data_limit - bloom_offset ||
-      index_offset > data_limit || index_size + 4 > data_limit - index_offset) {
+  if (!CheckBlockBounds(bloom_offset, bloom_size, data_limit) ||
+      !CheckBlockBounds(index_offset, index_size, data_limit)) {
     return Status::Corruption("SSTable footer offsets out of bounds: " + path);
   }
 
@@ -287,7 +293,7 @@ Status SSTableReader::Open(const std::string& path, std::shared_ptr<SSTableReade
     const uint64_t sz = DecodeFixed64(sv.data() + 8);
     sv.remove_prefix(16);
 
-    if (off > bloom_offset || sz + 4 > bloom_offset - off) {
+    if (!CheckBlockBounds(off, sz, bloom_offset)) {
       return Status::Corruption("data block handle out of bounds in SSTable: " + path);
     }
     index_entries.push_back({std::move(last_key), {off, sz}});

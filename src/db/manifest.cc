@@ -101,6 +101,11 @@ Status Manifest::Read(const std::string& db_path, ManifestState* state) {
   const uint32_t num_files = DecodeFixed32(sv.data());
   sv.remove_prefix(4);
 
+  // Each file entry is at least 19 bytes: level(1) + file_number(8) + file_size(8) + 2
+  // varints(>=2).
+  if (num_files > sv.size() / 19) {
+    return Status::Corruption("MANIFEST num_files exceeds remaining bytes");
+  }
   state->files.clear();
   state->files.reserve(num_files);
   for (uint32_t i = 0; i < num_files; ++i) {
@@ -109,6 +114,9 @@ Status Manifest::Read(const std::string& db_path, ManifestState* state) {
     }
     FileMetaData meta;
     meta.level = static_cast<uint8_t>(sv[0]);
+    if (meta.level != 0 && meta.level != 1) {
+      return Status::Corruption("invalid level in MANIFEST");
+    }
     sv.remove_prefix(1);
     meta.file_number = DecodeFixed64(sv.data());
     sv.remove_prefix(8);

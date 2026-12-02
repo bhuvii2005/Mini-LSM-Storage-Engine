@@ -48,7 +48,7 @@ Where the specification left implementation details open, we made the simplest a
 - **Polynomial:** Standard Castagnoli polynomial `0x1EDC6F41` (reflected: `0x82F63B78`).
 - **Implementation:** Precomputed 256-entry table generated at compile time (`constexpr std::array<uint32_t, 256>`).
 - **Incremental extension:** `Extend(crc, data, len)` supports incremental streaming verification without reallocating buffers.
-- **Checksum Masking:** Raw CRC values are masked via `Mask(crc)` using `((crc >> 15) | (crc << 17)) + 0xa282ead8ul` before persisting, avoiding self-referential CRC collisions.
+- **Checksum Masking:** `Mask(crc)` and `Unmask(crc)` utilities are provided, but on-disk records (WAL, SSTable blocks, MANIFEST) store unmasked `crc32c::Value` directly per the specification.
 
 ### 3.4 64-bit Hash
 - Implemented MurmurHash64A with seed support.

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "src/memtable/memtable.h"
+#include "src/util/coding.h"
 #include "src/util/posix_file.h"
 
 namespace minilsm {
@@ -161,6 +162,95 @@ TEST(SSTableTest, CorruptAndTruncatedFilesRejected) {
     Status s = reader->Get(FormatKey(0), &type, &val, &found);
     EXPECT_TRUE(s.IsCorruption()) << s.ToString();
   }
+
+  (void)env::DeleteFile(path);
+}
+
+TEST(SSTableTest, ByteFlipAndTruncationSweepNeverCrashes) {
+  const std::string path = TempSstPath("sweep");
+  (void)env::DeleteFile(path);
+
+  MemTable mem;
+  for (int i = 0; i < 20; ++i) {
+    mem.Put(FormatKey(i), "val_" + std::to_string(i));
+  }
+  Options opts;
+  opts.block_size_bytes = 128;  // Multiple small blocks
+  uint64_t file_size = 0;
+  ASSERT_TRUE(WriteMemTableToSst(mem, path, opts, &file_size, nullptr, nullptr).ok());
+
+  std::string original;
+  {
+    std::unique_ptr<SequentialFile> sf;
+    ASSERT_TRUE(SequentialFile::Open(path, &sf).ok());
+    ASSERT_TRUE(sf->Read(file_size, &original).ok());
+  }
+
+  // Flip every byte one at a time
+  for (size_t pos = 0; pos < original.size(); ++pos) {
+    std::string mutated = original;
+    mutated[pos] ^= 0x5A;
+    {
+      std::unique_ptr<WritableFile> wf;
+      ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+      ASSERT_TRUE(wf->Append(mutated).ok());
+      ASSERT_TRUE(wf->Close().ok());
+    }
+
+    std::shared_ptr<SSTableReader> reader;
+    Status open_s = SSTableReader::Open(path, &reader);
+    if (open_s.ok()) {
+      for (int i = 0; i < 20; ++i) {
+        ValueType t = ValueType::kValue;
+        std::string v;
+        bool found = false;
+        (void)reader->Get(FormatKey(i), &t, &v, &found);
+      }
+      SSTableReader::Iterator it(reader);
+      for (it.SeekToFirst(); it.Valid(); it.Next()) {
+      }
+    }
+  }
+
+  // Truncate at every length 0..file_size-1
+  for (size_t len = 0; len < original.size(); ++len) {
+    {
+      std::unique_ptr<WritableFile> wf;
+      ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+      ASSERT_TRUE(wf->Append(std::string_view(original.data(), len)).ok());
+      ASSERT_TRUE(wf->Close().ok());
+    }
+    std::shared_ptr<SSTableReader> reader;
+    EXPECT_FALSE(SSTableReader::Open(path, &reader).ok()) << "len=" << len;
+  }
+
+  (void)env::DeleteFile(path);
+}
+
+TEST(SSTableTest, OverflowSizeInFooterRejected) {
+  const std::string path = TempSstPath("overflow_footer");
+  (void)env::DeleteFile(path);
+
+  std::string buf(64, '\0');
+  // Put a 48-byte footer at offset 16 with bloom_size = 0xFFFFFFFFFFFFFFFE
+  const uint64_t huge_size = 0xFFFFFFFFFFFFFFFEULL;
+  EncodeFixed64(&buf[16 + 0], 0);                 // bloom_offset
+  EncodeFixed64(&buf[16 + 8], huge_size);         // bloom_size (overflows size + 4!)
+  EncodeFixed64(&buf[16 + 16], 0);                // index_offset
+  EncodeFixed64(&buf[16 + 24], 0);                // index_size
+  EncodeFixed64(&buf[16 + 32], 0);                // entry_count
+  EncodeFixed64(&buf[16 + 40], kSstMagicNumber);  // magic
+
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+    ASSERT_TRUE(wf->Append(buf).ok());
+    ASSERT_TRUE(wf->Close().ok());
+  }
+
+  std::shared_ptr<SSTableReader> reader;
+  Status s = SSTableReader::Open(path, &reader);
+  EXPECT_TRUE(s.IsCorruption()) << s.ToString();
 
   (void)env::DeleteFile(path);
 }

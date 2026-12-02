@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "src/util/coding.h"
+#include "src/util/crc32c.h"
 #include "src/util/posix_file.h"
 
 namespace minilsm {
@@ -85,6 +87,44 @@ TEST(ManifestTest, CorruptManifestRejected) {
 
   ManifestState in;
   EXPECT_TRUE(Manifest::Read(dir, &in).IsCorruption());
+
+  RemoveDir(dir);
+}
+
+TEST(ManifestTest, RejectsExcessiveNumFilesAndInvalidLevel) {
+  const std::string dir = "/tmp/minilsm_manifest_hardening_" + std::to_string(::getpid());
+  RemoveDir(dir);
+  ASSERT_TRUE(env::CreateDirIfMissing(dir).ok());
+
+  // 1. Excessive num_files (0xFFFFFFFF)
+  {
+    std::string buf;
+    PutFixed64(&buf, kManifestMagicNumber);
+    PutFixed64(&buf, 2);
+    PutFixed64(&buf, 1);
+    PutFixed32(&buf, 0xFFFFFFFFu);
+    PutFixed32(&buf, crc32c::Value(buf.data(), buf.size()));
+
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(env::ManifestFileName(dir), &wf).ok());
+    ASSERT_TRUE(wf->Append(buf).ok());
+    ASSERT_TRUE(wf->Close().ok());
+
+    ManifestState in;
+    EXPECT_TRUE(Manifest::Read(dir, &in).IsCorruption());
+  }
+
+  // 2. Invalid level (level = 2)
+  {
+    ManifestState out;
+    out.next_file_number = 3;
+    out.current_wal_number = 2;
+    out.files.push_back({2, 1, 100, "a", "b", nullptr});
+    ASSERT_TRUE(Manifest::Write(dir, out).ok());
+
+    ManifestState in;
+    EXPECT_TRUE(Manifest::Read(dir, &in).IsCorruption());
+  }
 
   RemoveDir(dir);
 }

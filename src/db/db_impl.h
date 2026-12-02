@@ -32,7 +32,7 @@ class DBImpl {
  private:
   Status WriteRecord(ValueType type, std::string_view key, std::string_view value);
   Status FlushMemTable(const std::shared_ptr<MemTable>& mem, uint64_t old_wal_num);
-  Status PersistManifestLocked(uint64_t current_wal_num, const std::shared_ptr<const Version>& ver);
+  Status PersistManifest(uint64_t current_wal_num, const std::shared_ptr<const Version>& ver);
 
   const Options options_;
   const std::string db_path_;
