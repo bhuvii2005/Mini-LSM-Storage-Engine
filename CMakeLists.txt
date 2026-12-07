@@ -64,7 +64,7 @@ include_directories(
   ${PROJECT_SOURCE_DIR}/include
 )
 
-# Milestone 1: minilsm_util library
+# Core utility library
 add_library(minilsm_util STATIC
   src/util/status.cc
   src/util/coding.cc
@@ -88,6 +88,7 @@ add_library(minilsm STATIC
   src/sstable/sstable.cc
   src/db/version.cc
   src/db/manifest.cc
+  src/db/merging_iterator.cc
   src/db/db_impl.cc
 )
 target_link_libraries(minilsm PUBLIC minilsm_util minilsm_flags Threads::Threads)
@@ -95,6 +96,9 @@ target_link_libraries(minilsm PUBLIC minilsm_util minilsm_flags Threads::Threads
 # Tools
 add_executable(dump_sst tools/dump_sst.cc)
 target_link_libraries(dump_sst PRIVATE minilsm minilsm_util minilsm_flags)
+
+add_executable(db_bench tools/db_bench.cc)
+target_link_libraries(db_bench PRIVATE minilsm minilsm_util minilsm_flags)
 
 # Tests
 enable_testing()
@@ -128,3 +132,5 @@ minilsm_add_test(sstable_test tests/sstable_test.cc)
 minilsm_add_test(manifest_test tests/manifest_test.cc)
 minilsm_add_test(db_test tests/db_test.cc)
 minilsm_add_test(crash_test tests/crash_test.cc)
+minilsm_add_test(model_test tests/model_test.cc)
+minilsm_add_test(concurrency_test tests/concurrency_test.cc)

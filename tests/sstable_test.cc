@@ -125,14 +125,14 @@ TEST(SSTableTest, CorruptAndTruncatedFilesRejected) {
     ASSERT_TRUE(sf->Read(file_size, &original).ok());
   }
 
-  // 1. Truncated footer
+  // Truncated footer
   {
     ASSERT_TRUE(env::TruncateFile(path, 20).ok());
     std::shared_ptr<SSTableReader> reader;
     EXPECT_TRUE(SSTableReader::Open(path, &reader).IsCorruption());
   }
 
-  // 2. Bad magic
+  // Bad magic
   {
     std::string bad = original;
     bad.back() ^= 0xFF;
@@ -145,7 +145,7 @@ TEST(SSTableTest, CorruptAndTruncatedFilesRejected) {
     EXPECT_TRUE(SSTableReader::Open(path, &reader).IsCorruption());
   }
 
-  // 3. Corrupted data block byte
+  // Corrupted data block byte
   {
     std::string bad = original;
     bad[5] ^= 0xFF;

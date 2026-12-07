@@ -60,13 +60,13 @@ TEST(ArenaTest, AlignedAllocations) {
 TEST(ArenaTest, LargeAllocationsGetDedicatedBlock) {
   Arena arena;
 
-  // 1. First small allocation triggers initial 4 KB block
+  // First small allocation triggers initial 4 KB block.
   char* p1 = arena.Allocate(100);
   ASSERT_NE(p1, nullptr);
   size_t initial_usage = arena.ApproximateMemoryUsage();
   EXPECT_EQ(initial_usage, 4096u);
 
-  // 2. Large allocation (> 4096 / 4 = 1024 bytes) gets its own dedicated block
+  // Large allocation (> 4096 / 4 = 1024 bytes) gets its own dedicated block.
   const size_t large_size = 2048;
   char* p_large = arena.Allocate(large_size);
   ASSERT_NE(p_large, nullptr);
@@ -75,8 +75,7 @@ TEST(ArenaTest, LargeAllocationsGetDedicatedBlock) {
   // Memory usage increases by large_size (dedicated block allocated)
   EXPECT_EQ(arena.ApproximateMemoryUsage(), initial_usage + large_size);
 
-  // 3. Subsequent small allocation should still use the remaining capacity
-  // in the initial 4 KB block, without allocating a new 4 KB block!
+  // Subsequent small allocation should still fit in the initial 4 KB block.
   char* p2 = arena.Allocate(100);
   ASSERT_NE(p2, nullptr);
   std::memset(p2, 'S', 100);
@@ -105,6 +104,29 @@ TEST(ArenaTest, SequentialSmallAllocations) {
   }
 
   EXPECT_GT(arena.ApproximateMemoryUsage(), 4096u);
+}
+
+TEST(ArenaTest, OverAlignedAllocations) {
+  Arena arena;
+
+  // Prime with a small allocation so subsequent aligned requests hit AllocateFallback
+  char* p0 = arena.Allocate(7);
+  ASSERT_NE(p0, nullptr);
+
+  const size_t alignments[] = {64, 256, 4096};
+  for (size_t align : alignments) {
+    // Small allocation (<= kBlockSize / 4 = 1024) -> goes through AllocateFallback
+    char* small_ptr = arena.AllocateAligned(512, align);
+    ASSERT_NE(small_ptr, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(small_ptr) % align, 0u);
+    std::memset(small_ptr, 0x5A, 512);
+
+    // Large allocation (> kBlockSize / 4 = 1024) -> dedicated block
+    char* large_ptr = arena.AllocateAligned(2048, align);
+    ASSERT_NE(large_ptr, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(large_ptr) % align, 0u);
+    std::memset(large_ptr, 0xA5, 2048);
+  }
 }
 
 }  // namespace minilsm

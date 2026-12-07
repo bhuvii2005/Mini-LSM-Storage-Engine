@@ -171,4 +171,95 @@ TEST(WalTest, TornTailInNonLastWalReturnsCorruption) {
   (void)env::DeleteFile(path);
 }
 
+TEST(WalTest, TrailingZeroFilledBytesTruncatedOnLastWal) {
+  const std::string path = TempWalPath("zero_tail_last");
+  (void)env::DeleteFile(path);
+
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+    WalWriter writer(std::move(wf), false);
+    ASSERT_TRUE(writer.Append(ValueType::kValue, "k1", "v1").ok());
+    ASSERT_TRUE(writer.Append(ValueType::kValue, "k2", "v2").ok());
+    ASSERT_TRUE(writer.Close().ok());
+  }
+
+  uint64_t orig_size = 0;
+  ASSERT_TRUE(env::GetFileSize(path, &orig_size).ok());
+
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenAppend(path, &wf).ok());
+    ASSERT_TRUE(wf->Append(std::string(64, '\0')).ok());
+    ASSERT_TRUE(wf->Close().ok());
+  }
+
+  std::vector<std::pair<std::string, std::string>> records;
+  Status s =
+      WalReader::Replay(path, true, [&](ValueType type, std::string_view k, std::string_view v) {
+        ASSERT_EQ(type, ValueType::kValue);
+        records.emplace_back(std::string(k), std::string(v));
+      });
+  ASSERT_TRUE(s.ok()) << s.ToString();
+  ASSERT_EQ(records.size(), 2u);
+  EXPECT_EQ(records[0].first, "k1");
+  EXPECT_EQ(records[1].first, "k2");
+
+  uint64_t new_size = 0;
+  ASSERT_TRUE(env::GetFileSize(path, &new_size).ok());
+  EXPECT_EQ(new_size, orig_size);
+
+  (void)env::DeleteFile(path);
+}
+
+TEST(WalTest, ZeroFilledHeaderInMiddleOfWalReturnsCorruption) {
+  const std::string path = TempWalPath("zero_middle");
+  (void)env::DeleteFile(path);
+
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+    WalWriter writer(std::move(wf), false);
+    ASSERT_TRUE(writer.Append(ValueType::kValue, "k1", "v1").ok());
+    ASSERT_TRUE(writer.Close().ok());
+  }
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenAppend(path, &wf).ok());
+    ASSERT_TRUE(wf->Append(std::string(8, '\0')).ok());
+    WalWriter writer(std::move(wf), false);
+    ASSERT_TRUE(writer.Append(ValueType::kValue, "k2", "v2").ok());
+    ASSERT_TRUE(writer.Close().ok());
+  }
+
+  Status s = WalReader::Replay(path, true, [](ValueType, std::string_view, std::string_view) {});
+  EXPECT_TRUE(s.IsCorruption()) << s.ToString();
+
+  (void)env::DeleteFile(path);
+}
+
+TEST(WalTest, TrailingZeroFilledBytesInNonLastWalReturnsCorruption) {
+  const std::string path = TempWalPath("zero_tail_non_last");
+  (void)env::DeleteFile(path);
+
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(path, &wf).ok());
+    WalWriter writer(std::move(wf), false);
+    ASSERT_TRUE(writer.Append(ValueType::kValue, "k1", "v1").ok());
+    ASSERT_TRUE(writer.Close().ok());
+  }
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenAppend(path, &wf).ok());
+    ASSERT_TRUE(wf->Append(std::string(64, '\0')).ok());
+    ASSERT_TRUE(wf->Close().ok());
+  }
+
+  Status s = WalReader::Replay(path, false, [](ValueType, std::string_view, std::string_view) {});
+  EXPECT_TRUE(s.IsCorruption()) << s.ToString();
+
+  (void)env::DeleteFile(path);
+}
+
 }  // namespace minilsm

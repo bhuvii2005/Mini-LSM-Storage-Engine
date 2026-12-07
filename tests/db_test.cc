@@ -142,6 +142,34 @@ TEST(DBTest, ReopenReplaysWalInOrder) {
   RemoveDirRecursive(dir);
 }
 
+TEST(DBTest, SmallWritesDoNotTriggerPrematureFlush) {
+  const std::string dir = TempDbDir("no_premature_flush");
+  RemoveDirRecursive(dir);
+
+  Options opts;
+  opts.memtable_size_bytes = 4096;
+  {
+    std::unique_ptr<DB> db;
+    ASSERT_TRUE(DB::Open(opts, dir, &db).ok());
+    for (int i = 0; i < 10; ++i) {
+      ASSERT_TRUE(db->Put("sk_" + std::to_string(i), "sv_" + std::to_string(i)).ok());
+    }
+  }
+
+  std::vector<std::string> entries;
+  ASSERT_TRUE(env::ListDir(dir, &entries).ok());
+  int sst_count = 0;
+  for (const auto& e : entries) {
+    uint64_t num = 0;
+    env::FileType ft = env::FileType::kUnknown;
+    if (env::ParseFileName(e, &num, &ft) && ft == env::FileType::kSst) {
+      ++sst_count;
+    }
+  }
+  EXPECT_EQ(sst_count, 0);
+  RemoveDirRecursive(dir);
+}
+
 TEST(DBTest, RestartWithDataInSSTablesAndWal) {
   const std::string dir = TempDbDir("sst_and_wal");
   RemoveDirRecursive(dir);
@@ -156,8 +184,27 @@ TEST(DBTest, RestartWithDataInSSTablesAndWal) {
     for (int i = 0; i < 150; ++i) {
       ASSERT_TRUE(db->Put("k_" + std::to_string(i), std::string(100, 'a' + (i % 26))).ok());
     }
+    // Leave 3 small mutations in the active MemTable / WAL
     ASSERT_TRUE(db->Put("k_0", "updated_0").ok());
     ASSERT_TRUE(db->Delete("k_1").ok());
+    ASSERT_TRUE(db->Put("wal_only_1", "w1").ok());
+    ASSERT_TRUE(db->Put("wal_only_2", "w2").ok());
+    ASSERT_TRUE(db->Put("wal_only_3", "w3").ok());
+  }
+
+  // Verify at least one .sst existed before reopen
+  {
+    std::vector<std::string> entries;
+    ASSERT_TRUE(env::ListDir(dir, &entries).ok());
+    int sst_count = 0;
+    for (const auto& e : entries) {
+      uint64_t num = 0;
+      env::FileType ft = env::FileType::kUnknown;
+      if (env::ParseFileName(e, &num, &ft) && ft == env::FileType::kSst) {
+        ++sst_count;
+      }
+    }
+    ASSERT_GT(sst_count, 0);
   }
 
   {
@@ -171,6 +218,10 @@ TEST(DBTest, RestartWithDataInSSTablesAndWal) {
     for (int i = 2; i < 150; ++i) {
       ASSERT_TRUE(db->Get("k_" + std::to_string(i), &val).ok()) << "missing k_" << i;
       EXPECT_EQ(val, std::string(100, 'a' + (i % 26)));
+    }
+    for (int i = 1; i <= 3; ++i) {
+      ASSERT_TRUE(db->Get("wal_only_" + std::to_string(i), &val).ok());
+      EXPECT_EQ(val, "w" + std::to_string(i));
     }
   }
 
@@ -336,7 +387,7 @@ TEST(DBTest, OpenRejectsCorruptMiddleWalAndTruncatesTornTail) {
     ASSERT_TRUE(sf->Read(sz, &orig_wal).ok());
   }
 
-  // 1. Corrupt first record (middle of WAL) -> DB::Open must return Corruption
+  // Corrupt first record (middle of WAL) -> DB::Open must return Corruption
   std::string bad_mid = orig_wal;
   bad_mid[0] ^= 0xFF;
   {
@@ -350,7 +401,7 @@ TEST(DBTest, OpenRejectsCorruptMiddleWalAndTruncatesTornTail) {
     EXPECT_TRUE(DB::Open(opts, dir, &db).IsCorruption());
   }
 
-  // 2. Restore valid WAL and truncate last 3 bytes (torn tail) -> DB::Open succeeds
+  // Restore valid WAL and truncate last 3 bytes (torn tail) -> DB::Open succeeds
   {
     std::unique_ptr<WritableFile> wf;
     ASSERT_TRUE(WritableFile::OpenTruncate(wal_path, &wf).ok());
@@ -368,6 +419,44 @@ TEST(DBTest, OpenRejectsCorruptMiddleWalAndTruncatesTornTail) {
     EXPECT_TRUE(db->Get("k3", &val).IsNotFound());
   }
 
+  RemoveDirRecursive(dir);
+}
+
+TEST(DBTest, OpenDeletesStaleWalFiles) {
+  const std::string dir = TempDbDir("stale_wal");
+  RemoveDirRecursive(dir);
+
+  Options opts;
+  opts.memtable_size_bytes = 512;
+  {
+    std::unique_ptr<DB> db;
+    ASSERT_TRUE(DB::Open(opts, dir, &db).ok());
+    for (int i = 0; i < 20; ++i) {
+      ASSERT_TRUE(db->Put("key_" + std::to_string(i), std::string(64, 'a')).ok());
+    }
+  }
+
+  // Create a stale WAL file with number 0 (< current_wal_number >= 1)
+  const std::string stale_wal = env::WalFileName(dir, 0);
+  {
+    std::unique_ptr<WritableFile> wf;
+    ASSERT_TRUE(WritableFile::OpenTruncate(stale_wal, &wf).ok());
+    ASSERT_TRUE(wf->Append("stale_wal_bytes").ok());
+    ASSERT_TRUE(wf->Close().ok());
+  }
+  ASSERT_TRUE(env::FileExists(stale_wal));
+
+  {
+    std::unique_ptr<DB> db;
+    ASSERT_TRUE(DB::Open(opts, dir, &db).ok());
+    for (int i = 0; i < 20; ++i) {
+      std::string val;
+      ASSERT_TRUE(db->Get("key_" + std::to_string(i), &val).ok());
+      EXPECT_EQ(val, std::string(64, 'a'));
+    }
+  }
+
+  EXPECT_FALSE(env::FileExists(stale_wal));
   RemoveDirRecursive(dir);
 }
 

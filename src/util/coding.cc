@@ -58,17 +58,8 @@ const char* GetVarint32Ptr(const char* p, const char* limit, uint32_t* value) {
     }
     uint32_t b = static_cast<uint8_t>(*p++);
     if (shift == 28) {
-      // 5th byte:
-      // 1. Must not have continuation bit (rejects > 5 bytes)
-      if (b & 0x80) {
-        return nullptr;
-      }
-      // 2. Must not have overflow bits (bits 4..6 set would exceed 32 bits)
-      if (b & 0x70) {
-        return nullptr;
-      }
-      // 3. Reject non-minimal encoding (last byte cannot be zero if multi-byte)
-      if (b == 0) {
+      // Final 5th byte must terminate, have no upper overflow bits, and be non-zero.
+      if ((b & 0x80) || (b & 0x70) || b == 0) {
         return nullptr;
       }
       result |= (b << shift);
@@ -78,10 +69,8 @@ const char* GetVarint32Ptr(const char* p, const char* limit, uint32_t* value) {
 
     result |= ((b & 0x7F) << shift);
     if ((b & 0x80) == 0) {
-      // Reached final byte of 1..4 byte varint
-      // If multi-byte, the terminating byte cannot be zero (non-minimal)
       if (shift > 0 && b == 0) {
-        return nullptr;
+        return nullptr;  // Non-minimal multi-byte encoding
       }
       *value = result;
       return p;
@@ -103,17 +92,8 @@ const char* GetVarint64Ptr(const char* p, const char* limit, uint64_t* value) {
     }
     uint64_t b = static_cast<uint8_t>(*p++);
     if (shift == 63) {
-      // 10th byte:
-      // 1. Must not have continuation bit (rejects > 10 bytes)
-      if (b & 0x80) {
-        return nullptr;
-      }
-      // 2. Must not have overflow bits (bits 1..6 set would exceed 64 bits)
-      if (b & 0x7E) {
-        return nullptr;
-      }
-      // 3. Reject non-minimal encoding (last byte cannot be zero if multi-byte)
-      if (b == 0) {
+      // Final 10th byte: only bit 0 is valid for 64 bits; must terminate and be non-zero.
+      if ((b & 0x80) || (b & 0x7E) || b == 0) {
         return nullptr;
       }
       result |= (b << shift);
@@ -123,9 +103,8 @@ const char* GetVarint64Ptr(const char* p, const char* limit, uint64_t* value) {
 
     result |= ((b & 0x7F) << shift);
     if ((b & 0x80) == 0) {
-      // Reached final byte of 1..9 byte varint
       if (shift > 0 && b == 0) {
-        return nullptr;
+        return nullptr;  // Non-minimal multi-byte encoding
       }
       *value = result;
       return p;

@@ -35,8 +35,6 @@ Status OpenInternal(const std::string& path, int flags, mode_t mode, int* fd_out
 
 }  // namespace
 
-// ---------------- WritableFile ----------------
-
 WritableFile::WritableFile(int fd, std::string path) : fd_(fd), path_(std::move(path)) {}
 
 WritableFile::~WritableFile() {
@@ -113,8 +111,6 @@ Status WritableFile::Close() {
   return Status::OK();
 }
 
-// ---------------- SequentialFile ----------------
-
 SequentialFile::SequentialFile(int fd, std::string path) : fd_(fd), path_(std::move(path)) {}
 
 SequentialFile::~SequentialFile() {
@@ -168,8 +164,6 @@ Status SequentialFile::GetSize(uint64_t* size) const {
   return Status::OK();
 }
 
-// ---------------- RandomAccessFile ----------------
-
 RandomAccessFile::RandomAccessFile(int fd, std::string path, uint64_t file_size)
     : fd_(fd), path_(std::move(path)), file_size_(file_size) {}
 
@@ -222,8 +216,6 @@ Status RandomAccessFile::Read(uint64_t offset, size_t n, std::string* result) co
   return Status::OK();
 }
 
-// ---------------- FileLock ----------------
-
 FileLock::FileLock(int fd) : fd_(fd) {}
 
 FileLock::~FileLock() {
@@ -252,8 +244,6 @@ Status FileLock::Acquire(const std::string& path, std::unique_ptr<FileLock>* out
   *out = std::make_unique<FileLock>(fd);
   return Status::OK();
 }
-
-// ---------------- env helpers ----------------
 
 namespace env {
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -35,6 +36,7 @@ class MemTable {
   LookupResult Get(std::string_view key, std::string* value) const;
 
   size_t ApproximateMemoryUsage() const { return arena_.ApproximateMemoryUsage(); }
+  size_t ApproximateDataSize() const { return data_bytes_.load(std::memory_order_relaxed); }
   size_t EntryCount() const { return table_.NodeCount(); }
   bool Empty() const { return table_.NodeCount() == 0; }
 
@@ -44,6 +46,7 @@ class MemTable {
   // arena_ must be declared before table_ so it outlives table_.
   Arena arena_;
   SkipList table_;
+  std::atomic<size_t> data_bytes_{0};
 };
 
 }  // namespace minilsm

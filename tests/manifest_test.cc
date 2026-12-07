@@ -96,7 +96,7 @@ TEST(ManifestTest, RejectsExcessiveNumFilesAndInvalidLevel) {
   RemoveDir(dir);
   ASSERT_TRUE(env::CreateDirIfMissing(dir).ok());
 
-  // 1. Excessive num_files (0xFFFFFFFF)
+  // Excessive num_files (0xFFFFFFFF)
   {
     std::string buf;
     PutFixed64(&buf, kManifestMagicNumber);
@@ -114,7 +114,7 @@ TEST(ManifestTest, RejectsExcessiveNumFilesAndInvalidLevel) {
     EXPECT_TRUE(Manifest::Read(dir, &in).IsCorruption());
   }
 
-  // 2. Invalid level (level = 2)
+  // Invalid level (level = 2)
   {
     ManifestState out;
     out.next_file_number = 3;

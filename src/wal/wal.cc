@@ -1,5 +1,6 @@
 #include "src/wal/wal.h"
 
+#include <algorithm>
 #include <cassert>
 
 #include "minilsm/options.h"
@@ -84,7 +85,7 @@ Status WalWriter::Close() {
   if (!file_) {
     return Status::OK();
   }
-  // Spec section 4.3: fsync when the WAL is closed (if not already synced per write).
+  // Always flush to disk on close, even when per-write sync is disabled.
   Status s = file_->Sync();
   Status close_s = file_->Close();
   if (!s.ok()) {
@@ -126,7 +127,32 @@ Status WalReader::Replay(const std::string& path, bool is_last_wal, const Record
     const uint32_t expected_crc = DecodeFixed32(header.data());
     const uint32_t payload_len = DecodeFixed32(header.data() + 4);
 
-    if (payload_len == 0 || payload_len > kMaxWalPayloadSize) {
+    if (payload_len == 0) {
+      if (is_last_wal) {
+        bool all_zero = std::all_of(header.begin(), header.end(), [](char c) { return c == '\0'; });
+        if (all_zero) {
+          const uint64_t remaining_bytes = file_size - (offset + kWalHeaderSize);
+          std::string rest;
+          if (remaining_bytes > 0) {
+            s = file->Read(remaining_bytes, &rest);
+            if (!s.ok()) {
+              return s;
+            }
+            all_zero = (rest.size() == remaining_bytes) &&
+                       std::all_of(rest.begin(), rest.end(), [](char c) { return c == '\0'; });
+          }
+          if (all_zero) {
+            return env::TruncateFile(path, offset);
+          }
+        }
+      }
+      return Status::Corruption("invalid WAL record length in " + path);
+    }
+
+    if (payload_len > kMaxWalPayloadSize) {
+      if (is_last_wal && offset + kWalHeaderSize == file_size) {
+        return env::TruncateFile(path, offset);
+      }
       return Status::Corruption("invalid WAL record length in " + path);
     }
 

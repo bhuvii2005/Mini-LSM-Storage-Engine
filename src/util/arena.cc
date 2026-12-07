@@ -57,16 +57,14 @@ char* Arena::AllocateAligned(size_t bytes, size_t alignment) {
 }
 
 char* Arena::AllocateFallback(size_t bytes, size_t alignment) {
-  // Allocate a fresh standard 4 KB block
-  alloc_ptr_ = AllocateNewBlock(kBlockSize, alignof(std::max_align_t));
+  // Allocate a fresh standard 4 KB block aligned to at least 'alignment'
+  // so padding is always 0 and alloc_bytes_remaining_ never underflows.
+  alloc_ptr_ = AllocateNewBlock(kBlockSize, alignment);
   alloc_bytes_remaining_ = kBlockSize;
 
-  const uintptr_t current_mod = reinterpret_cast<uintptr_t>(alloc_ptr_) & (alignment - 1);
-  const size_t padding = (current_mod == 0) ? 0 : (alignment - current_mod);
-  alloc_ptr_ += padding;
   char* result = alloc_ptr_;
   alloc_ptr_ += bytes;
-  alloc_bytes_remaining_ -= (bytes + padding);
+  alloc_bytes_remaining_ -= bytes;
   return result;
 }
 

@@ -127,15 +127,15 @@ TEST(CodingTest, VarintTruncation) {
 TEST(CodingTest, Varint32RejectsOverLongAndOverflow) {
   uint32_t val = 0;
 
-  // 1. Continuation bit set on 5th byte (over-long > 5 bytes)
+  // Continuation bit set on 5th byte (over-long > 5 bytes)
   const char overlong5[] = "\x80\x80\x80\x80\x80";
   EXPECT_EQ(GetVarint32Ptr(overlong5, overlong5 + 5, &val), nullptr);
 
-  // 2. 6-byte varint
+  // 6-byte varint
   const char overlong6[] = "\x80\x80\x80\x80\x80\x01";
   EXPECT_EQ(GetVarint32Ptr(overlong6, overlong6 + 6, &val), nullptr);
 
-  // 3. Overflow bits in 5th byte: bits 4..6 must be 0 for uint32
+  // Overflow bits in 5th byte: bits 4..6 must be 0 for uint32
   // 5th byte with bit 4 set (0x10): 28 + 4 = 32 bits exceeded
   const char overflow_bit4[] = "\xff\xff\xff\xff\x10";
   EXPECT_EQ(GetVarint32Ptr(overflow_bit4, overflow_bit4 + 5, &val), nullptr);
@@ -154,7 +154,7 @@ TEST(CodingTest, Varint32RejectsOverLongAndOverflow) {
   EXPECT_NE(end, nullptr);
   EXPECT_EQ(val, 0xffffffffu);
 
-  // 4. Non-minimal encoding of 0 (e.g. 0x80 0x00)
+  // Non-minimal encoding of 0 (e.g. 0x80 0x00)
   const char non_minimal_zero[] = "\x80\x00";
   EXPECT_EQ(GetVarint32Ptr(non_minimal_zero, non_minimal_zero + 2, &val), nullptr);
 
@@ -170,15 +170,15 @@ TEST(CodingTest, Varint32RejectsOverLongAndOverflow) {
 TEST(CodingTest, Varint64RejectsOverLongAndOverflow) {
   uint64_t val = 0;
 
-  // 1. Continuation bit set on 10th byte (over-long > 10 bytes)
+  // Continuation bit set on 10th byte (over-long > 10 bytes)
   const char overlong10[] = "\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80";
   EXPECT_EQ(GetVarint64Ptr(overlong10, overlong10 + 10, &val), nullptr);
 
-  // 2. 11-byte varint
+  // 11-byte varint
   const char overlong11[] = "\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01";
   EXPECT_EQ(GetVarint64Ptr(overlong11, overlong11 + 11, &val), nullptr);
 
-  // 3. Overflow bits in 10th byte: only bit 0 is allowed (63 + 1 = 64 bits)
+  // Overflow bits in 10th byte: only bit 0 is allowed (63 + 1 = 64 bits)
   // 10th byte with bit 1 set (0x02)
   const char overflow_bit1[] = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02";
   EXPECT_EQ(GetVarint64Ptr(overflow_bit1, overflow_bit1 + 10, &val), nullptr);
@@ -193,7 +193,7 @@ TEST(CodingTest, Varint64RejectsOverLongAndOverflow) {
   EXPECT_NE(end, nullptr);
   EXPECT_EQ(val, 0xffffffffffffffffULL);
 
-  // 4. Non-minimal encoding for 64-bit
+  // Non-minimal encoding for 64-bit
   const char non_minimal_zero[] = "\x80\x00";
   EXPECT_EQ(GetVarint64Ptr(non_minimal_zero, non_minimal_zero + 2, &val), nullptr);
 

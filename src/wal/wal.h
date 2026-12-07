@@ -12,11 +12,10 @@
 
 namespace minilsm {
 
-// WAL record format (spec section 4.3):
+// WAL record layout:
 //   [crc32c u32][length u32][type u8][key_len varint32][key][val_len varint32][value]
-//   (Delete has no val_len/value part.)
-//   'length' is the byte size of everything after [length u32].
-//   'crc32c' covers [length u32] + payload.
+//   (Tombstones omit val_len/value.)
+//   'length' is the payload byte count after [length u32]; crc32c covers [length u32] + payload.
 class WalWriter {
  public:
   WalWriter(std::unique_ptr<WritableFile> file, bool sync_writes);

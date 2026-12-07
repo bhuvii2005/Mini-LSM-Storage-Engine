@@ -22,7 +22,7 @@ LookupResult Version::Get(std::string_view key, std::string* value, Status* stat
                           uint64_t* block_reads) const {
   *status_out = Status::OK();
 
-  // 1. Search L0 newest to oldest
+  // Search L0 newest to oldest.
   for (const auto& f : l0_files_) {
     if (CompareKeys(key, f.min_key) < 0 || CompareKeys(key, f.max_key) > 0) {
       continue;
@@ -39,7 +39,7 @@ LookupResult Version::Get(std::string_view key, std::string* value, Status* stat
     }
   }
 
-  // 2. Search at most one L1 file via binary search on min_key
+  // Search at most one L1 file via binary search on min_key.
   if (!l1_files_.empty()) {
     auto it = std::upper_bound(l1_files_.begin(), l1_files_.end(), key,
                                [](std::string_view target, const FileMetaData& f) {

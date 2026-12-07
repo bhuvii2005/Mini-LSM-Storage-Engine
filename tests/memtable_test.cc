@@ -67,6 +67,7 @@ TEST(MemTableTest, ApproximateMemoryUsageGrows) {
 
   EXPECT_GT(mem.ApproximateMemoryUsage(), initial + 200 * 128);
   EXPECT_EQ(mem.EntryCount(), 200u);
+  EXPECT_GT(mem.ApproximateDataSize(), 200u * (4u + 128u + 32u));
 }
 
 TEST(MemTableTest, RandomizedOracleTest) {

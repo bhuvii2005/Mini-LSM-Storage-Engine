@@ -59,7 +59,7 @@ Where the specification left implementation details open, we made the simplest a
 - **Block size:** 4096 bytes (4 KB), matching page boundaries.
 - **Bump Allocation:** Fast sequential pointer bump without lock contention or malloc overhead for `MemTable` skip list nodes.
 - **Large Allocation Strategy:** Requests larger than `kBlockSize / 4` (1024 bytes) bypass the active block bump pointer and receive a dedicated `std::unique_ptr<char[]>` block. This prevents large values from fragmenting or leaving wasted gaps in 4 KB blocks.
-- **Alignment:** `AllocateAligned(bytes, alignment)` pads `alloc_ptr_` to satisfy arbitrary power-of-2 alignments (e.g., 8-byte or 16-byte pointers).
+- **Alignment:** `AllocateAligned(bytes, alignment)` pads `alloc_ptr_` to satisfy arbitrary power-of-2 alignments (e.g., 8-byte or 16-byte pointers). When a new block is needed, `AllocateFallback(bytes, alignment)` passes `alignment` directly to `AllocateNewBlock(kBlockSize, alignment)` so over-aligned requests (`> alignof(std::max_align_t)`) start aligned with `padding == 0` and never underflow `alloc_bytes_remaining_`.
 - **Zero-byte Allocations:** Handled safely by returning a pointer to a static 16-byte aligned dummy buffer without allocating memory or bumping pointers.
 - **Memory Safety:** RAII ownership of all blocks via `std::vector<std::unique_ptr<char[]>>`. Destructor reclaims all allocated memory deterministically with 0 leaks under AddressSanitizer.
 
@@ -111,8 +111,8 @@ Where the specification left implementation details open, we made the simplest a
 ### 5.3 WAL Recovery & Torn-Tail Handling
 - On `DB::Open`, existing `NNNNNN.wal` files are replayed in ascending numerical order.
 - Only the last WAL file is passed `is_last_wal = true`.
-- A short header (`< 8` bytes), short payload, or bad-CRC record at the exact tail (`record_end == file_size`) of the last WAL is treated as a torn write: the file is truncated to the start of that record and recovery continues.
-- Any bad record in the middle of a WAL or in a non-last WAL returns `Status::Corruption`.
+- A short header (`< 8` bytes), short payload, bad-CRC record at the exact tail (`record_end == file_size`), oversized length header at the exact tail (`offset + 8 == file_size`), or a purely zero-filled power-loss tail (`payload_len == 0` with all `0x00` bytes to EOF) on the last WAL is treated as a torn write: the file is truncated to `offset` and recovery continues.
+- Any bad record or zero-filled header in the middle of a WAL (followed by more bytes/records) or in a non-last WAL returns `Status::Corruption`.
 
 ### 5.4 Writer/Metadata Lock Separation
 - `write_mutex_` serializes writers (`Put`/`Delete`) and WAL disk I/O.
@@ -147,4 +147,40 @@ Where the specification left implementation details open, we made the simplest a
 - Atomic update protocol: write `MANIFEST.tmp` -> `fsync` -> `close` -> `rename("MANIFEST.tmp", "MANIFEST")` -> `fsync(db_dir)`.
 
 ### 7.3 Recovery Steps (1–7)
-- On `DB::Open`: `flock(LOCK)` -> delete stale `MANIFEST.tmp` -> read `MANIFEST` (or initialize fresh DB if missing and `create_if_missing=true`) -> open & verify all referenced SSTables -> delete orphan `.sst` files -> replay WALs `>= current_wal_number` -> flush non-empty replayed `MemTable` to L0 and update `MANIFEST` -> open fresh WAL.
+- On `DB::Open`: `flock(LOCK)` -> delete stale `MANIFEST.tmp` -> read `MANIFEST` (or initialize fresh DB if missing and `create_if_missing=true`) -> open & verify all referenced SSTables -> delete orphan `.sst` files and stale `.wal` files (`num < current_wal_number`) -> replay WALs `>= current_wal_number` -> flush non-empty replayed `MemTable` to L0 and update `MANIFEST` -> open fresh WAL.
+
+---
+
+## 8. Milestone 6 Design Decisions (MergingIterator & `NewIterator`)
+
+### 8.1 Min-Heap Merging & Rank Tie-Breaking
+- `MergingIterator` (`src/db/merging_iterator.h`, `.cc`) wraps `MemTable::Iterator` (active `mem_`, immutable `imm_`) and `SSTableReader::Iterator` (L0 newest-to-oldest, then L1) in a `std::variant`.
+- Each source is assigned a monotonically increasing `rank` (0 = active MemTable, 1 = imm, 2+ = L0 newest-to-oldest, then L1).
+- `std::priority_queue` orders by `(key, rank)` ascending (smallest key first; on equal keys, smallest `rank` = newest source wins).
+- `AdvanceToNextLive()` pops the winning source, skips all older duplicates with the same key, and loops if the winning entry is a `ValueType::kDeletion` tombstone.
+- `MergingIterator` holds `shared_ptr`s to `mem_`, `imm_`, and `version_` so no underlying data can be freed while the iterator is open.
+
+---
+
+## 9. Milestone 7 Design Decisions (Background Thread, Stalls & L0→L1 Compaction)
+
+### 9.1 Background Thread & Priority
+- A single `bg_thread_` (`BackgroundLoop`) handles both `imm_` flushes and L0→L1 compactions.
+- **Priority:** `imm_` flush always takes priority over compaction.
+- **Write Stalls & Safe WAL Rotation (`WriteRecord`):** Writers wait on `stall_cv_` if `version_->L0Files().size() >= 8`, or if `mem_` is full while `imm_ != nullptr`, and explicitly return `Status::IOError("DB is shutting down")` if `shutting_down_` becomes true. When rotating the WAL, `WriteRecord` allocates `new_wal_num` under `mu_`, **unlocks `mu_`** (still holding `write_mutex_`) to close/fsync the old WAL, open the new WAL, and `SyncDirectory()`, and only then re-acquires `mu_` to atomically swap `wal_`, `imm_`, `mem_`, and `current_wal_number_` before notifying `bg_cv_`. On any I/O failure, `fatal_status_` is latched under `mu_` and both condition variables are notified without publishing a half-rotated state.
+
+### 9.2 `manifest_wal_number_` Separation
+- `current_wal_number_` tracks the active WAL being written by `WriteRecord`.
+- `manifest_wal_number_` tracks the oldest WAL not yet flushed to an SSTable, and is **only** updated by `FlushMemTable()` and `Recover()`.
+- This guarantees `CompactL0ToL1()` never advances `MANIFEST.current_wal_number` past an unflushed `imm_` if a flush and compaction interleave before shutdown/crash.
+
+### 9.3 L0→L1 Compaction & Tombstone Dropping
+- Triggered when `L0Files().size() >= l0_compaction_trigger`.
+- Merges all L0 files plus all overlapping L1 files using a min-heap (newest rank wins), drops `ValueType::kDeletion` tombstones (since L1 is the bottom level), splits outputs at `target_sstable_size`, fsyncs all outputs, atomically updates `MANIFEST`, swaps `version_`, and unlinks obsolete input SSTables.
+
+---
+
+## 10. Milestone 8 & 9 Design Decisions (`db_bench` & Stats)
+- `DB::GetStats(uint64_t* bytes_written, uint64_t* block_reads)` exposes `relaxed` atomic counters for `tools/db_bench.cc` to report write amplification and Bloom filter effectiveness without locking.
+- `WriteRecord` tracks exact WAL bytes written (`wal_->BytesWritten() - wal_bytes_before`) rather than worst-case 5-byte varint estimates.
+- `tools/db_bench.cc` inserts even key IDs (`i * 2`) and probes odd key IDs (`rng() % num * 2 + 1`) in `readmissing` so missing lookups fall strictly inside `[min_key, max_key]` and exercise the Bloom filter (`--bloom_bits=N`, with `0` disabling Bloom filtering for A/B comparison).

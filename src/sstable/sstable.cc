@@ -15,8 +15,6 @@ inline bool CheckBlockBounds(uint64_t off, uint64_t size, uint64_t limit) {
 }
 }  // namespace
 
-// ---------------- SSTableBuilder ----------------
-
 SSTableBuilder::SSTableBuilder(std::unique_ptr<WritableFile> file, const Options& options)
     : file_(std::move(file)), options_(options) {}
 
@@ -90,16 +88,18 @@ Status SSTableBuilder::Finish() {
     return s;
   }
 
-  // 1. Bloom block
-  BloomFilter bloom = BloomFilter::Build(keys_, options_.bloom_bits_per_key);
-  std::string bloom_bytes = bloom.Serialize();
+  std::string bloom_bytes;
+  if (options_.bloom_bits_per_key > 0) {
+    BloomFilter bloom = BloomFilter::Build(keys_, options_.bloom_bits_per_key);
+    bloom_bytes = bloom.Serialize();
+  }
   BlockHandle bloom_handle;
   s = WriteBlockWithCrc(bloom_bytes, &bloom_handle);
   if (!s.ok()) {
     return s;
   }
 
-  // 2. Index block: [min_key][max_key][index entries...]
+  // Index block: [min_key][max_key][index entries...]
   std::string index_bytes;
   PutVarint32(&index_bytes, static_cast<uint32_t>(min_key_.size()));
   index_bytes.append(min_key_);
@@ -119,7 +119,7 @@ Status SSTableBuilder::Finish() {
     return s;
   }
 
-  // 3. Footer (48 bytes)
+  // Footer (48 bytes)
   std::string footer;
   footer.reserve(kSstFooterSize);
   PutFixed64(&footer, bloom_handle.offset);
@@ -142,8 +142,6 @@ Status SSTableBuilder::Finish() {
   }
   return file_->Close();
 }
-
-// ---------------- SSTableReader ----------------
 
 SSTableReader::SSTableReader(std::unique_ptr<RandomAccessFile> file, BloomFilter bloom,
                              std::vector<IndexEntry> index, std::string min_key,
@@ -251,7 +249,7 @@ Status SSTableReader::Open(const std::string& path, std::shared_ptr<SSTableReade
     return s;
   }
   BloomFilter bloom;
-  if (!BloomFilter::Deserialize(bloom_payload, &bloom)) {
+  if (bloom_size > 0 && !BloomFilter::Deserialize(bloom_payload, &bloom)) {
     return Status::Corruption("corrupt Bloom filter block: " + path);
   }
 
@@ -312,7 +310,7 @@ Status SSTableReader::Get(std::string_view key, ValueType* type, std::string* va
     return Status::OK();
   }
 
-  if (!bloom_.MayContain(key)) {
+  if (bloom_.BitCount() > 0 && !bloom_.MayContain(key)) {
     return Status::OK();
   }
 
@@ -354,8 +352,6 @@ Status SSTableReader::Get(std::string_view key, ValueType* type, std::string* va
   }
   return Status::OK();
 }
-
-// ---------------- SSTableReader::Iterator ----------------
 
 SSTableReader::Iterator::Iterator(std::shared_ptr<const SSTableReader> reader)
     : reader_(std::move(reader)) {}
